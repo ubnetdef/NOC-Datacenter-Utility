@@ -25,6 +25,17 @@ SESSION_KEY_FILE = Path("/etc/apache2/noc-session-key")
 PAM_SERVICE = Path("/etc/pam.d/noc-management")
 ADMIN_GROUP = "noc-admin"
 STACK_NAME = "noc"
+REQUIRED_APACHE_MODULES = (
+    "proxy",
+    "proxy_http",
+    "headers",
+    "request",
+    "auth_form",
+    "authnz_pam",
+    "session",
+    "session_cookie",
+    "session_crypto",
+)
 PROFILE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 INSTALL_STATE = {}
 
@@ -440,10 +451,7 @@ def configure_apache(reload_apache=True):
             packages.extend(package for package in missing if package not in packages)
             save_installer_state()
     ensure_session_key()
-    run([
-        "a2enmod", "proxy", "proxy_http", "headers", "auth_form",
-        "authnz_pam", "session", "session_cookie", "session_crypto",
-    ])
+    run(["a2enmod", *REQUIRED_APACHE_MODULES])
     write_atomic(PAM_SERVICE, pam_config(), 0o644)
     if INSTALL_STATE:
         INSTALL_STATE["pam_service_sha256"] = hashlib.sha256(PAM_SERVICE.read_bytes()).hexdigest()

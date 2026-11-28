@@ -13,6 +13,9 @@ from deploy.setup_wizard import (
 
 
 class SetupWizardTests(unittest.TestCase):
+    def test_auth_form_dependency_is_enabled(self):
+        self.assertIn("request", setup_wizard.REQUIRED_APACHE_MODULES)
+
     def test_proxy_address_and_generated_virtual_hosts_are_restricted(self):
         self.assertEqual(validate_proxy_ip("192.0.2.10"), "192.0.2.10")
         self.assertEqual(validate_proxy_ip("127.0.0.1"), "127.0.0.1")
