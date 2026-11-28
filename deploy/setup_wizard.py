@@ -363,6 +363,18 @@ Listen {bind_ip}:8081
             Require ip {proxy_ip}
         </RequireAll>
     </Location>
+    <Location /style.css>
+        AuthType None
+        <RequireAll>
+            Require ip {proxy_ip}
+        </RequireAll>
+    </Location>
+    <Location /login.js>
+        AuthType None
+        <RequireAll>
+            Require ip {proxy_ip}
+        </RequireAll>
+    </Location>
     <Location /dologin>
         SetHandler form-login-handler
         AuthType form

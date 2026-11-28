@@ -37,6 +37,18 @@ Listen 192.0.2.20:8081
             Require ip 192.0.2.10
         </RequireAll>
     </Location>
+    <Location /style.css>
+        AuthType None
+        <RequireAll>
+            Require ip 192.0.2.10
+        </RequireAll>
+    </Location>
+    <Location /login.js>
+        AuthType None
+        <RequireAll>
+            Require ip 192.0.2.10
+        </RequireAll>
+    </Location>
     <Location /dologin>
         SetHandler form-login-handler
         AuthType form

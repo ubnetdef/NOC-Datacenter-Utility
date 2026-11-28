@@ -23,6 +23,16 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("AuthPAMService noc-management", config)
         self.assertIn("AuthFormProvider PAM", config)
         self.assertIn("AuthFormLoginRequiredLocation /login", config)
+        for asset in ("style.css", "login.js"):
+            self.assertIn(
+                f"<Location /{asset}>\n"
+                "        AuthType None\n"
+                "        <RequireAll>\n"
+                "            Require ip 192.0.2.10\n"
+                "        </RequireAll>\n"
+                "    </Location>",
+                config,
+            )
         self.assertIn("SetHandler form-login-handler", config)
         self.assertIn("SetHandler form-logout-handler", config)
         self.assertIn("SessionCookieRemove On", config)
