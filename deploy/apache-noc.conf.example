@@ -1,39 +1,20 @@
-# Replace certificate paths and the example reverse-proxy address before enabling.
-# Create /etc/apache2/noc-session-key as a root-only random key.
-# Management must remain VPN/private-network-only at the external proxy.
-<VirtualHost *:80>
-    ServerName status.ubnetdef.org
-    Redirect permanent / https://status.ubnetdef.org/
-</VirtualHost>
+# Application-host Apache front end for the management service.
+# Replace both documentation-only IPs:
+#   app_ip: address assigned to this application host
+#   proxy_ip: source address of the separate reverse proxy
+# The external proxy terminates public TLS and forwards to:
+#   http://app_ip:8080/ (status container)
+#   http://app_ip:8081/ (this authenticated management vhost)
+# Restrict these host ports to the proxy with the host/network firewall.
+Listen 192.0.2.20:8081
 
-<VirtualHost *:80>
+<VirtualHost 192.0.2.20:8081>
     ServerName management.ubnetdef.org
-    Redirect permanent / https://management.ubnetdef.org/
-</VirtualHost>
-
-<VirtualHost *:443>
-    ServerName status.ubnetdef.org
-    SSLEngine on
-    SSLCertificateFile /etc/ssl/noc/fullchain.pem
-    SSLCertificateKeyFile /etc/ssl/noc/privkey.pem
-    ProxyRequests Off
-    ProxyPass / http://127.0.0.1:8080/
-    ProxyPassReverse / http://127.0.0.1:8080/
-    <Location />
-        Require all granted
-    </Location>
-</VirtualHost>
-
-<VirtualHost *:443>
-    ServerName management.ubnetdef.org
-    SSLEngine on
-    SSLCertificateFile /etc/ssl/noc/fullchain.pem
-    SSLCertificateKeyFile /etc/ssl/noc/privkey.pem
     ProxyRequests Off
     ProxyPreserveHost On
     RequestHeader unset Authorization
-    ProxyPass / http://127.0.0.1:8081/
-    ProxyPassReverse / http://127.0.0.1:8081/
+    ProxyPass / http://127.0.0.1:8082/
+    ProxyPassReverse / http://127.0.0.1:8082/
     <Location />
         AuthType form
         AuthName "/"

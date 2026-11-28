@@ -1,7 +1,7 @@
 services:
   status:
     image: noc-datacenter-utility-status:latest
-    command: ["--surface", "status", "--host", "127.0.0.1", "--port", "8080", "--config", "/config/dashboard.json"]
+    command: ["--surface", "status", "--host", "${NOC_BIND_ADDRESS:-127.0.0.1}", "--port", "${NOC_STATUS_PORT:-8080}", "--config", "/config/dashboard.json"]
     network_mode: host
     volumes:
       - type: bind
@@ -23,7 +23,7 @@ services:
 
   management:
     image: noc-datacenter-utility-management:latest
-    command: ["--surface", "management", "--host", "127.0.0.1", "--port", "8081", "--config", "/config/dashboard.json", "--state", "/data/racks.sqlite3"]
+    command: ["--surface", "management", "--host", "127.0.0.1", "--port", "${NOC_MANAGEMENT_BACKEND_PORT:-8082}", "--config", "/config/dashboard.json", "--state", "/data/racks.sqlite3"]
     network_mode: host
     volumes:
       - type: bind

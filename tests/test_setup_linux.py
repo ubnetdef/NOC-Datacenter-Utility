@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from deploy.setup_wizard import (
-    SetupError, apache_config, collect_profiles, pam_config,
+    SetupError, apache_config, collect_profiles, pam_config, validate_bind_address,
     validate_management_ip, validate_proxy_ip,
 )
 
@@ -18,9 +18,8 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_proxy_address_and_generated_virtual_hosts_are_restricted(self):
         self.assertEqual(validate_proxy_ip("192.0.2.10"), "192.0.2.10")
-        with self.assertRaises(SetupError):
-            validate_proxy_ip("127.0.0.1")
-        config = apache_config("192.0.2.10", "/etc/ssl/noc/fullchain.pem", "/etc/ssl/noc/key.pem")
+        self.assertEqual(validate_proxy_ip("127.0.0.1"), "127.0.0.1")
+        config = apache_config("192.0.2.10", "192.0.2.20")
         self.assertIn("AuthPAMService noc-management", config)
         self.assertIn("AuthFormProvider PAM", config)
         self.assertIn("AuthFormLoginRequiredLocation /login", config)
@@ -30,11 +29,21 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("SessionCryptoPassphraseFile /etc/apache2/noc-session-key", config)
         self.assertIn("__Host-noc-management path=/;HttpOnly;Secure;SameSite=Strict", config)
         self.assertGreaterEqual(config.count("Require ip 192.0.2.10"), 4)
-        self.assertIn("Require ip 192.0.2.10", config)
-        self.assertIn("ProxyPass / http://127.0.0.1:8081/", config)
+        self.assertIn("Listen 192.0.2.20:8081", config)
+        self.assertIn("ProxyPass / http://127.0.0.1:8082/", config)
+        self.assertNotIn("SSLCertificateFile", config)
         self.assertIn("RequestHeader unset Authorization", config)
         self.assertNotIn("AuthType Basic", config)
         self.assertIn("pam_succeed_if.so user ingroup noc-admin", pam_config())
+
+    @patch("deploy.setup_wizard.local_interface_addresses", return_value=["192.0.2.20", "10.1.2.3"])
+    def test_bind_address_must_be_assigned_to_the_host_or_loopback(self, interfaces):
+        self.assertEqual(validate_bind_address("192.0.2.20"), "192.0.2.20")
+        self.assertEqual(validate_bind_address("127.0.0.1"), "127.0.0.1")
+        with self.assertRaises(SetupError):
+            validate_bind_address("192.0.2.99")
+        with self.assertRaises(SetupError):
+            validate_bind_address("::1")
 
     @patch("deploy.setup_wizard.confirm", return_value=False)
     @patch("deploy.setup_wizard.getpass.getpass", return_value="readonly-password")

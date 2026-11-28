@@ -32,7 +32,8 @@ configuration files, sets their container-readable permissions, and asks for:
 - Management usernames to authorize. The wizard can create missing Linux
   accounts and prompt you to set their passwords; the web login uses those OS
   credentials.
-- The separate reverse-proxy IP and the application host's TLS certificate/key.
+- The separate proxy's IP and the application host IP/interface the proxy can
+  reach. It derives a default bind address from the host route to the proxy.
 - Read-only Redfish, SNMP v2c, or IPMI credential profiles. Passwords and
   communities are entered without echo and stored in a root-only file under
   `/etc/noc-datacenter-utility/`; a versioned Docker Swarm secret is mounted
@@ -50,23 +51,29 @@ device's editor. Never enter device passwords in the UI or commit them.
 The management host uses its own Linux route to reach BMCs. The Swarm services
 use host networking and are pinned to the host that passed the route check.
 SSH is for administering that host; no SSH tunnel or device-side SSH is used.
-The wizard does not configure network interfaces, routes, or firewalls.
+The wizard does not configure network interfaces, routes, or firewalls. BMC
+ports (Redfish HTTPS 443, SNMP UDP 161, and IPMI UDP 623) are outbound from the
+management host and are separate from the website ports.
 
-The wizard configures Apache/PAM on the application host, **not** the separate
-public reverse proxy. Configure that proxy to:
+Status listens on the selected application-host address at TCP 8080.
+Management listens at TCP 8081 through the application host's Apache/PAM
+front end; the management container itself remains loopback-only on TCP 8082.
+The setup wizard does not ask for an application-host TLS certificate. The
+external proxy terminates public TLS and routes to:
 
-- Route both hostnames to the application host over verified HTTPS, preserving
-  the original `Host` and session cookies.
-- Allow management traffic only from VPN/private clients and apply rate limits.
-- Restrict application-host HTTPS access to the proxy. The application host
-  sees the proxy's IP, not the original client IP.
+- `http://<app-host-ip>:8080` for status.
+- `http://<app-host-ip>:8081` for management. Apache/PAM checks both the proxy
+  source IP and the authorized OS account; it forwards internally to loopback
+  port 8082.
 
-Use a certificate valid for both hostnames. Do not expose port 8081 or the
-management container directly. Local loopback access is not authenticated;
-trusted host users and Docker administrators can reach it. The application-host
-Apache config allows only the separate proxy IP; the external proxy must enforce
-the client-network restriction before forwarding requests. The login page does
-not replace that network gate.
+Use a public TLS certificate valid for both hostnames on the external proxy.
+Restrict management there to VPN/private clients, preserve `Host` and session
+cookies, and apply rate limiting. Restrict application-host ports 8080/8081 at
+the host/network firewall to the proxy. Do not expose the management container
+or port 8082. Local loopback access is still available to trusted host users and
+Docker administrators. The proxy-to-application hop is plain HTTP, so keep it
+on a trusted private network and never send it across the public Internet; the
+management login password traverses that internal hop.
 
 ## Operation
 
@@ -108,13 +115,11 @@ sudo bash deploy/update.sh
 
 The script fast-forwards the checkout, rebuilds images, redeploys using the
 currently mounted credential secret, forces service restarts, and checks both
-local APIs. If it finds the old managed Apache Basic Auth config, it prompts to
-migrate the vhost to the sign-in page without rotating device credentials.
-It does not replace configuration or rack data. Keep old versioned secrets
-until rollback is no longer needed.
-
-To migrate only the Apache/PAM login without rebuilding or changing device
-credentials, run `sudo bash deploy/setup.sh --auth-only`.
+local APIs. If it finds a missing/old Apache bind config, it prompts for the
+proxy and app-host addresses, updates Apache/PAM and the deployment settings,
+then redeploys without rotating device credentials. It does not replace
+inventory or dashboard configuration. Keep old versioned secrets until rollback
+is no longer needed.
 
 ## Local development
 

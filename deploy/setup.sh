@@ -20,7 +20,7 @@ case "${ID:-}" in
 esac
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y adduser ca-certificates curl git python3
+DEBIAN_FRONTEND=noninteractive apt-get install -y adduser ca-certificates curl git iproute2 python3
 
 install_docker_repository() {
     install -m 0755 -d /etc/apt/keyrings

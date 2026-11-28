@@ -104,8 +104,22 @@ def validate_proxy_ip(value):
         address = ipaddress.ip_address(value)
     except ValueError as error:
         raise SetupError("Enter the separate reverse-proxy server's IP address.") from error
-    if address.is_loopback or address.is_multicast or address.is_unspecified:
-        raise SetupError("The reverse-proxy address cannot be loopback, multicast, or unspecified.")
+    if address.is_multicast or address.is_unspecified:
+        raise SetupError("The reverse-proxy address cannot be multicast or unspecified.")
+    return address.compressed
+
+
+def validate_bind_address(value):
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError as error:
+        raise SetupError("Enter a local IPv4 bind address.") from error
+    if address.version != 4:
+        raise SetupError("The application bind address must be IPv4.")
+    if address.is_loopback:
+        return address.compressed
+    if address.compressed not in local_interface_addresses():
+        raise SetupError("The application bind IP must be assigned to this host.")
     return address.compressed
 
 
@@ -211,42 +225,18 @@ def write_atomic(path, content, mode, backup=True):
             temporary.unlink()
 
 
-def apache_config(proxy_ip, certificate, private_key):
+def apache_config(proxy_ip, bind_ip):
     session_key_path = SESSION_KEY_FILE.as_posix()
-    return f"""<VirtualHost *:80>
-    ServerName status.ubnetdef.org
-    Redirect permanent / https://status.ubnetdef.org/
-</VirtualHost>
+    return f"""# NOC_PROXY_BINDING_VERSION=1
+Listen {bind_ip}:8081
 
-<VirtualHost *:80>
+<VirtualHost {bind_ip}:8081>
     ServerName management.ubnetdef.org
-    Redirect permanent / https://management.ubnetdef.org/
-</VirtualHost>
-
-<VirtualHost *:443>
-    ServerName status.ubnetdef.org
-    SSLEngine on
-    SSLCertificateFile {certificate}
-    SSLCertificateKeyFile {private_key}
-    ProxyRequests Off
-    ProxyPreserveHost On
-    ProxyPass / http://127.0.0.1:8080/
-    ProxyPassReverse / http://127.0.0.1:8080/
-    <Location />
-        Require all granted
-    </Location>
-</VirtualHost>
-
-<VirtualHost *:443>
-    ServerName management.ubnetdef.org
-    SSLEngine on
-    SSLCertificateFile {certificate}
-    SSLCertificateKeyFile {private_key}
     ProxyRequests Off
     ProxyPreserveHost On
     RequestHeader unset Authorization
-    ProxyPass / http://127.0.0.1:8081/
-    ProxyPassReverse / http://127.0.0.1:8081/
+    ProxyPass / http://127.0.0.1:8082/
+    ProxyPassReverse / http://127.0.0.1:8082/
     <Location />
         AuthType form
         AuthName "/"
@@ -323,15 +313,16 @@ def ensure_session_key():
     os.chown(SESSION_KEY_FILE, 0, 0)
 
 
-def configure_apache():
+def configure_apache(reload_apache=True):
     proxy_ip = validate_proxy_ip(prompt("Separate reverse-proxy server IP"))
-    certificate = Path(prompt("Application-host TLS certificate/full-chain path")).expanduser()
-    private_key = Path(prompt("Application-host TLS private-key path")).expanduser()
-    for path in (certificate, private_key):
-        if not path.is_file():
-            raise SetupError(f"TLS file does not exist: {path}")
-        if any(char in str(path) for char in ("\n", "\r", '"')):
-            raise SetupError("TLS paths cannot contain quotes or line breaks.")
+    proxy_source_ip, route = discover_route(ipaddress.ip_address(proxy_ip))
+    print(f"Route to proxy {proxy_ip}: {route}")
+    bind_ip = validate_bind_address(prompt(
+        "Application-host IP for proxy upstreams (127.0.0.1 only when proxy is on this host)",
+        proxy_source_ip,
+    ))
+    if bind_ip == "127.0.0.1" and not ipaddress.ip_address(proxy_ip).is_loopback:
+        raise SetupError("A remote proxy cannot reach 127.0.0.1; select the application host's interface IP.")
     add_admin_users()
 
     required_packages = ["apache2", "libapache2-mod-authnz-pam"]
@@ -349,13 +340,23 @@ def configure_apache():
         run(["apt-get", "install", "-y", *missing])
     ensure_session_key()
     run([
-        "a2enmod", "ssl", "proxy", "proxy_http", "headers",
-        "auth_form", "authnz_pam", "session", "session_cookie", "session_crypto",
+        "a2enmod", "proxy", "proxy_http", "headers", "auth_form",
+        "authnz_pam", "session", "session_cookie", "session_crypto",
     ])
     write_atomic(PAM_SERVICE, pam_config(), 0o644)
+    write_atomic(
+        SECRETS_DIR / "deployment.env",
+        (
+            f"NOC_BIND_ADDRESS={bind_ip}\n"
+            "NOC_STATUS_PORT=8080\n"
+            "NOC_MANAGEMENT_BACKEND_PORT=8082\n"
+            f"NOC_PROXY_IP={proxy_ip}\n"
+        ),
+        0o600,
+    )
 
     old_site = APACHE_SITE.read_text(encoding="utf-8") if APACHE_SITE.exists() else None
-    write_atomic(APACHE_SITE, apache_config(proxy_ip, certificate, private_key), 0o644)
+    write_atomic(APACHE_SITE, apache_config(proxy_ip, bind_ip), 0o644)
     run(["a2ensite", "noc-dashboard.conf"])
     try:
         run(["apachectl", "configtest"])
@@ -366,7 +367,10 @@ def configure_apache():
         else:
             write_atomic(APACHE_SITE, old_site, 0o644, backup=False)
         raise
-    run(["systemctl", "reload", "apache2"])
+    if reload_apache:
+        run(["systemctl", "reload", "apache2"])
+    print(f"Proxy upstreams: status http://{bind_ip}:8080; management http://{bind_ip}:8081")
+    return bind_ip
 
 
 def ensure_dashboard_configs():
@@ -442,7 +446,7 @@ def initialize_swarm():
     run(["docker", "node", "update", "--label-add", "noc_dashboard=true", node_id])
 
 
-def install_credentials_and_deploy():
+def install_credentials_and_deploy(bind_ip):
     ensure_dashboard_configs()
     initialize_swarm()
 
@@ -459,6 +463,9 @@ def install_credentials_and_deploy():
     run(["docker", "compose", "build"], cwd=ROOT)
     env = os.environ.copy()
     env["NOC_CREDENTIAL_SECRET"] = secret_name
+    env["NOC_BIND_ADDRESS"] = bind_ip
+    env["NOC_STATUS_PORT"] = "8080"
+    env["NOC_MANAGEMENT_BACKEND_PORT"] = "8082"
     run(["docker", "stack", "deploy", "-c", "deploy/swarm-stack.yaml", STACK_NAME], cwd=ROOT, env=env)
     print(f"Deployed stack {STACK_NAME} using Swarm secret {secret_name}.")
     print("Old versioned secrets are not removed automatically; keep one until rollback is no longer needed.")
@@ -471,14 +478,22 @@ def main():
         action="store_true",
         help="configure the Apache/PAM login without changing Docker or device credentials",
     )
+    parser.add_argument(
+        "--defer-apache-reload",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
     require_supported_host()
     if not (ROOT / "deploy" / "swarm-stack.yaml").is_file():
         raise SetupError("Run this script from the checked-out NOC-Datacenter-Utility repository.")
     if args.auth_only:
         print("Configuring management-site OS-account sign-in only; Docker services and device credentials will not change.")
-        configure_apache()
-        print("Apache/PAM sign-in configured. Management remains restricted to the separate proxy and its VPN/private-network ACL.")
+        bind_ip = configure_apache(reload_apache=not args.defer_apache_reload)
+        if args.defer_apache_reload:
+            print(f"Proxy bind settings written for {bind_ip}; Apache reload deferred until services are redeployed.")
+        else:
+            print(f"Proxy bind settings written for {bind_ip}. Run deploy/update.sh to redeploy services on the configured ports.")
         return
 
     print("This wizard configures the Linux application host. It is safe to run over SSH.")
@@ -492,12 +507,12 @@ def main():
         print("No changes made.")
         return
     ensure_dashboard_configs()
-    configure_apache()
-    install_credentials_and_deploy()
+    bind_ip = configure_apache()
+    install_credentials_and_deploy(bind_ip)
     print("\nSetup finished.")
-    print("Use your Linux username and password at https://management.ubnetdef.org.")
-    print("Ensure the separate proxy preserves Host and Authorization and restricts management to VPN clients.")
-    print("The management host firewall must allow only the external proxy to reach its HTTPS listener.")
+    print("Configure the separate proxy to route status to HTTP port 8080 and management to HTTP port 8081.")
+    print("The external proxy must enforce TLS and its VPN/private-network allowlist; local Apache/PAM enforces OS-user access.")
+    print("Restrict application ports 8080/8081 to the proxy at the network firewall.")
     print("The management host also needs restricted outbound access to the private BMC network.")
 
 
