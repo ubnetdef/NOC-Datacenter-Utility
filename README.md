@@ -32,8 +32,9 @@ address, creates missing local configuration files, and asks for:
 - Management usernames to authorize. The wizard can create missing Linux
   accounts and prompt you to set their passwords; the web login uses those OS
   credentials.
-- The separate proxy's IP and the application host IP/interface the proxy can
-  reach. It derives a default bind address from the host route to the proxy.
+- The proxy's source IP as seen by the application host (use its private/VPN IP
+  when NAT changes the source), plus the application-host IP/interface the
+  proxy can reach. It derives a default bind address from the host route.
 - Read-only Redfish, SNMP v2c, or IPMI credential profiles. Passwords and
   communities are entered without echo and stored in a root-only file under
   `/etc/noc-datacenter-utility/`; a versioned Docker Swarm secret is mounted

@@ -422,7 +422,9 @@ def ensure_session_key():
 
 
 def configure_apache(reload_apache=True):
-    proxy_ip = validate_proxy_ip(prompt("Separate reverse-proxy server IP"))
+    proxy_ip = validate_proxy_ip(prompt(
+        "Reverse-proxy source IP as seen by this host (use its private/VPN IP if NAT applies)"
+    ))
     proxy_source_ip, route = discover_route(ipaddress.ip_address(proxy_ip))
     print(f"Route to proxy {proxy_ip}: {route}")
     bind_ip = validate_bind_address(prompt(
