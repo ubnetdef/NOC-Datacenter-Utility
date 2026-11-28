@@ -82,7 +82,7 @@ NOC_MANAGEMENT_BACKEND_PORT="${NOC_MANAGEMENT_BACKEND_PORT}" \
 
 docker service update --force "${stack_name}_management"
 docker service update --force "${stack_name}_status"
-systemctl reload apache2
+systemctl reload-or-restart apache2
 
 python3 - "${NOC_BIND_ADDRESS}" "${NOC_STATUS_PORT}" "${NOC_MANAGEMENT_BACKEND_PORT}" <<'PY'
 import time

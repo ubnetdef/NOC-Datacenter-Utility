@@ -195,7 +195,27 @@ def write_atomic(path, content, mode, backup=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent == SECRETS_DIR:
         os.chmod(SECRETS_DIR, 0o700)
-    if backup and path.exists():
+    should_backup = backup
+    if INSTALL_STATE:
+        if path == APACHE_SITE:
+            should_backup = (
+                should_backup
+                and INSTALL_STATE.get("apache_site_preexisting", True)
+                and not INSTALL_STATE.get("apache_site_backup")
+            )
+        elif path == PAM_SERVICE:
+            should_backup = (
+                should_backup
+                and INSTALL_STATE.get("pam_service_preexisting", True)
+                and not INSTALL_STATE.get("pam_service_backup")
+            )
+        elif path == SECRETS_DIR / "deployment.env":
+            should_backup = (
+                should_backup
+                and INSTALL_STATE.get("deployment_env_preexisting", True)
+                and not INSTALL_STATE.get("deployment_env_backup")
+            )
+    if should_backup and path.exists():
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup_path = path.with_name(path.name + f".backup-{stamp}")
         shutil.copy2(path, backup_path)
@@ -463,7 +483,7 @@ def configure_apache(reload_apache=True):
         INSTALL_STATE["apache_site_sha256"] = hashlib.sha256(APACHE_SITE.read_bytes()).hexdigest()
         save_installer_state()
     if reload_apache:
-        run(["systemctl", "reload", "apache2"])
+        run(["systemctl", "reload-or-restart", "apache2"])
     print(f"Proxy upstreams: status http://{bind_ip}:8080; management http://{bind_ip}:8081")
     return bind_ip
 

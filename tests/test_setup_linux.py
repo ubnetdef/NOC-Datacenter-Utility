@@ -8,7 +8,7 @@ from unittest.mock import patch
 import deploy.setup_wizard as setup_wizard
 from deploy.setup_wizard import (
     SetupError, apache_config, collect_profiles, ensure_dashboard_configs, pam_config,
-    validate_bind_address, validate_proxy_ip,
+    validate_bind_address, validate_proxy_ip, write_atomic,
 )
 
 
@@ -86,6 +86,40 @@ class SetupWizardTests(unittest.TestCase):
                 {"status.json": hashlib.sha256(created_config.read_bytes()).hexdigest()},
             )
             self.assertTrue(existing_config.exists())
+
+    def test_setup_retry_does_not_backup_its_own_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            secrets = root / "secrets"
+            secrets.mkdir()
+            apache_site = root / "apache" / "noc.conf"
+            pam_service = root / "pam" / "noc-management"
+            apache_site.parent.mkdir()
+            pam_service.parent.mkdir()
+            paths = (
+                (apache_site, "apache_site_preexisting", "apache_site_backup"),
+                (pam_service, "pam_service_preexisting", "pam_service_backup"),
+                (secrets / "deployment.env", "deployment_env_preexisting", "deployment_env_backup"),
+            )
+            state = {
+                preexisting_key: False
+                for _, preexisting_key, _ in paths
+            }
+            state.update({backup_key: None for _, _, backup_key in paths})
+            with (
+                patch.object(setup_wizard, "APACHE_SITE", apache_site),
+                patch.object(setup_wizard, "PAM_SERVICE", pam_service),
+                patch.object(setup_wizard, "SECRETS_DIR", secrets),
+                patch.object(setup_wizard, "INSTALL_STATE", state),
+                patch.object(setup_wizard, "save_installer_state"),
+            ):
+                for path, _, _ in paths:
+                    path.write_text("first setup attempt\n", encoding="utf-8")
+                    write_atomic(path, "setup retry\n", 0o600)
+
+            for path, _, _ in paths:
+                self.assertEqual(path.read_text(encoding="utf-8"), "setup retry\n")
+                self.assertEqual(list(path.parent.glob(path.name + ".backup-*")), [])
 
 
 if __name__ == "__main__":

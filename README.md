@@ -40,6 +40,8 @@ address, creates missing local configuration files, and asks for:
   only in the management container.
 
 To run from an already-cloned checkout, use `sudo bash deploy/setup.sh`.
+On setup retries, Apache is started if it is stopped and reloaded if already
+running.
 
 The branded sign-in page is backed by PAM and the `noc-admin` group. Successful
 logins use an encrypted, secure session cookie that expires after eight hours;
