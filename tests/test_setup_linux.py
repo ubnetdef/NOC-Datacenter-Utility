@@ -1,21 +1,18 @@
 import json
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
+import deploy.setup_wizard as setup_wizard
 from deploy.setup_wizard import (
-    SetupError, apache_config, collect_profiles, pam_config, validate_bind_address,
-    validate_management_ip, validate_proxy_ip,
+    SetupError, apache_config, collect_profiles, ensure_dashboard_configs, pam_config,
+    validate_bind_address, validate_proxy_ip,
 )
 
 
 class SetupWizardTests(unittest.TestCase):
-    def test_management_ip_must_be_on_private_lights_out_network(self):
-        self.assertEqual(validate_management_ip("10.20.30.40").compressed, "10.20.30.40")
-        self.assertEqual(validate_management_ip("fd12:3456::1").compressed, "fd12:3456::1")
-        for address in ("8.8.8.8", "127.0.0.1", "fe80::1", "not-an-ip"):
-            with self.subTest(address=address), self.assertRaises(SetupError):
-                validate_management_ip(address)
-
     def test_proxy_address_and_generated_virtual_hosts_are_restricted(self):
         self.assertEqual(validate_proxy_ip("192.0.2.10"), "192.0.2.10")
         self.assertEqual(validate_proxy_ip("127.0.0.1"), "127.0.0.1")
@@ -64,6 +61,31 @@ class SetupWizardTests(unittest.TestCase):
     def test_profile_wizard_rejects_unusable_snmp_community(self, prompt, getpass):
         with self.assertRaises(SetupError):
             collect_profiles()
+
+    def test_dashboard_config_ownership_tracks_only_files_created_by_setup(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            configuration = root / "Configuration"
+            configuration.mkdir()
+            template = configuration / "dashboard.example.json"
+            template.write_text('{"services":[],"devices":[]}\n', encoding="utf-8")
+            existing_config = configuration / "management.json"
+            existing_config.write_text('{"services":[],"devices":[]}\n', encoding="utf-8")
+            state = {"created_dashboard_config_hashes": {}}
+            with (
+                patch.object(setup_wizard, "ROOT", root),
+                patch.object(setup_wizard, "INSTALL_STATE", state),
+                patch.object(setup_wizard, "save_installer_state"),
+                patch.object(setup_wizard.os, "chown", create=True),
+            ):
+                ensure_dashboard_configs()
+
+            created_config = configuration / "status.json"
+            self.assertEqual(
+                state["created_dashboard_config_hashes"],
+                {"status.json": hashlib.sha256(created_config.read_bytes()).hexdigest()},
+            )
+            self.assertTrue(existing_config.exists())
 
 
 if __name__ == "__main__":

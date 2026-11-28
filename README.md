@@ -26,8 +26,8 @@ refuses repositories whose history still contains the legacy
 `Configuration/config.json`; revoke any old webhook and clean the remote history
 before installing.
 
-The wizard checks a route to an example private BMC IP, creates missing local
-configuration files, sets their container-readable permissions, and asks for:
+The wizard checks the route to your proxy, derives a default application bind
+address, creates missing local configuration files, and asks for:
 
 - Management usernames to authorize. The wizard can create missing Linux
   accounts and prompt you to set their passwords; the web login uses those OS
@@ -48,12 +48,13 @@ the management pages include a sign-out link.
 Enter the profile name printed by the wizard, plus the private BMC IP, in each
 device's editor. Never enter device passwords in the UI or commit them.
 
-The management host uses its own Linux route to reach BMCs. The Swarm services
-use host networking and are pinned to the host that passed the route check.
-SSH is for administering that host; no SSH tunnel or device-side SSH is used.
-The wizard does not configure network interfaces, routes, or firewalls. BMC
-ports (Redfish HTTPS 443, SNMP UDP 161, and IPMI UDP 623) are outbound from the
-management host and are separate from the website ports.
+The management host uses its own Linux routing table to reach BMCs. The
+installer does not ask for a sample BMC or test devices; add their IPs and
+credential profiles in the dashboard after install. Swarm services use host
+networking and are pinned to this application host. SSH is for administering
+that host; no SSH tunnel or device-side SSH is used. The wizard does not
+configure network interfaces, routes, or firewalls. BMC ports (Redfish HTTPS
+443, SNMP UDP 161, and IPMI UDP 623) are separate from the website ports.
 
 Status listens on the selected application-host address at TCP 8080.
 Management listens at TCP 8081 through the application host's Apache/PAM
@@ -120,6 +121,35 @@ proxy and app-host addresses, updates Apache/PAM and the deployment settings,
 then redeploys without rotating device credentials. It does not replace
 inventory or dashboard configuration. Keep old versioned secrets until rollback
 is no longer needed.
+
+## Uninstall
+
+Review the proposed cleanup first, then run the interactive uninstaller:
+
+```sh
+sudo bash deploy/uninstall.sh --dry-run
+sudo bash deploy/uninstall.sh
+```
+
+Run it on the application host where setup created
+`/etc/noc-datacenter-utility/installer-state.json`; without that ownership
+manifest, the uninstaller stops without changing anything.
+
+It requires the installer's ownership manifest and removes only the `noc` stack,
+unchanged NOC Apache/PAM settings, and images/configuration recorded as created
+by setup. It never stops local Compose projects. It asks separately before
+deleting installer-created rack data, local configuration, credential files and
+secrets, installer-created OS accounts, the cloned checkout, or Docker itself.
+Changed or pre-existing files, volumes, secrets, images, accounts, and services
+are preserved. Home directories are kept if an installer-created account is
+removed.
+
+Docker is removed only when setup recorded it as newly installed or as
+pre-existing and empty, the Docker data root is the standard location, and no
+Docker containers, services, stacks, volumes, secrets, configs, images, or
+custom networks remain. If ownership or data-root location is uncertain, Docker
+and its data are preserved. The external reverse proxy, firewall rules, DNS,
+and common host prerequisites are not removed.
 
 ## Local development
 

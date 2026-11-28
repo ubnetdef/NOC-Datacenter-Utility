@@ -3,6 +3,7 @@
 
 import argparse
 import getpass
+import hashlib
 import ipaddress
 import json
 import os
@@ -18,12 +19,14 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRETS_DIR = Path("/etc/noc-datacenter-utility")
+INSTALL_STATE_FILE = SECRETS_DIR / "installer-state.json"
 APACHE_SITE = Path("/etc/apache2/sites-available/noc-dashboard.conf")
 SESSION_KEY_FILE = Path("/etc/apache2/noc-session-key")
 PAM_SERVICE = Path("/etc/pam.d/noc-management")
 ADMIN_GROUP = "noc-admin"
 STACK_NAME = "noc"
 PROFILE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+INSTALL_STATE = {}
 
 
 class SetupError(Exception):
@@ -71,23 +74,6 @@ def require_supported_host():
         raise SetupError("This setup script supports Debian or Ubuntu Linux hosts.")
     if platform.system() != "Linux":
         raise SetupError("Run this script on the Linux Docker host, optionally over SSH.")
-
-
-def validate_management_ip(value):
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError as error:
-        raise SetupError("Enter a valid private lights-out/BMC IP address.") from error
-    private_networks = (
-        ipaddress.ip_network("10.0.0.0/8"),
-        ipaddress.ip_network("172.16.0.0/12"),
-        ipaddress.ip_network("192.168.0.0/16"),
-        ipaddress.ip_network("fc00::/7"),
-    )
-    if (not any(address.version == network.version and address in network for network in private_networks)
-            or address.is_loopback or address.is_multicast or address.is_unspecified or address.is_reserved):
-        raise SetupError("The lights-out address must be a private IPv4 or unique-local IPv6 address.")
-    return address
 
 
 def discover_route(address):
@@ -176,6 +162,9 @@ def add_admin_users():
         grp.getgrnam(ADMIN_GROUP)
     except KeyError:
         run(["groupadd", "--system", ADMIN_GROUP])
+        if INSTALL_STATE:
+            INSTALL_STATE["created_admin_group"] = True
+            save_installer_state()
     print("Management website access uses existing Linux OS accounts.")
     names = prompt("Authorized local usernames (comma-separated)")
     users = [name.strip() for name in names.split(",") if name.strip()]
@@ -192,6 +181,7 @@ def add_admin_users():
             if not confirm(f"Create Linux account {name} now"):
                 raise SetupError(f"Linux user does not exist: {name}.") from error
             run(["adduser", "--disabled-password", "--gecos", "", name])
+            record_owned_value("created_os_users", name)
             run(["passwd", name])
             try:
                 pwd.getpwnam(name)
@@ -211,6 +201,17 @@ def write_atomic(path, content, mode, backup=True):
         shutil.copy2(path, backup_path)
         os.chmod(backup_path, mode)
         print(f"Saved previous configuration as {backup_path}")
+        if INSTALL_STATE:
+            if path == APACHE_SITE and not INSTALL_STATE.get("apache_site_backup"):
+                INSTALL_STATE["apache_site_backup"] = str(backup_path)
+                save_installer_state()
+            elif path == PAM_SERVICE and not INSTALL_STATE.get("pam_service_backup"):
+                INSTALL_STATE["pam_service_backup"] = str(backup_path)
+                save_installer_state()
+            elif (path == SECRETS_DIR / "deployment.env"
+                  and not INSTALL_STATE.get("deployment_env_backup")):
+                INSTALL_STATE["deployment_env_backup"] = str(backup_path)
+                save_installer_state()
     temporary = path.with_name(path.name + f".tmp-{os.getpid()}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
@@ -223,6 +224,78 @@ def write_atomic(path, content, mode, backup=True):
     finally:
         if temporary.exists():
             temporary.unlink()
+
+
+def load_installer_state():
+    if INSTALL_STATE_FILE.exists():
+        try:
+            data = json.loads(INSTALL_STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SetupError(f"Installer ownership state is unreadable: {INSTALL_STATE_FILE}") from error
+        if not isinstance(data, dict) or data.get("format") != 1:
+            raise SetupError(f"Installer ownership state has an unsupported format: {INSTALL_STATE_FILE}")
+        data.setdefault("created_dashboard_config_hashes", {})
+        data.setdefault("created_app_images", {})
+        data.setdefault("rack_volume_created_by_setup", False)
+        data.setdefault("deployment_env_preexisting", (SECRETS_DIR / "deployment.env").exists())
+        data.setdefault("deployment_env_backup", None)
+        data.setdefault("deployment_env_sha256", None)
+        return data
+
+    docker_preexisting = os.environ.get("NOC_SETUP_DOCKER_PREEXISTING")
+    return {
+        "format": 1,
+        "stack_name": STACK_NAME,
+        "repo_root": str(ROOT),
+        "repo_created_by_setup": os.environ.get("NOC_SETUP_REPO_CREATED") == "1",
+        "docker_preexisting": None if docker_preexisting is None else docker_preexisting == "1",
+        "docker_preexisting_resources": os.environ.get(
+            "NOC_SETUP_DOCKER_PREEXISTING_RESOURCES", "unknown"
+        ),
+        "docker_installed_by_setup": os.environ.get("NOC_SETUP_DOCKER_INSTALLED") == "1",
+        "created_base_image_id": None,
+        "created_app_images": {},
+        "rack_volume_created_by_setup": False,
+        "swarm_initialized_by_setup": False,
+        "swarm_node_id": None,
+        "swarm_label_created_by_setup": False,
+        "created_admin_group": False,
+        "created_os_users": [],
+        "credential_secret_names": [],
+        "credential_files": [],
+        "created_dashboard_config_hashes": {},
+        "apache_packages_installed_by_setup": [],
+        "apache_site_preexisting": APACHE_SITE.exists(),
+        "apache_site_enabled_preexisting": Path("/etc/apache2/sites-enabled/noc-dashboard.conf").is_symlink(),
+        "apache_site_enabled_by_setup": False,
+        "apache_site_backup": None,
+        "apache_site_sha256": None,
+        "pam_service_preexisting": PAM_SERVICE.exists(),
+        "pam_service_backup": None,
+        "pam_service_sha256": None,
+        "session_key_created_by_setup": False,
+        "session_key_sha256": None,
+        "deployment_env_preexisting": (SECRETS_DIR / "deployment.env").exists(),
+        "deployment_env_backup": None,
+        "deployment_env_sha256": None,
+    }
+
+
+def save_installer_state():
+    if INSTALL_STATE:
+        write_atomic(
+            INSTALL_STATE_FILE,
+            json.dumps(INSTALL_STATE, indent=2) + "\n",
+            0o600,
+            backup=False,
+        )
+
+
+def record_owned_value(key, value):
+    entries = INSTALL_STATE.setdefault(key, [])
+    if value not in entries:
+        entries.append(value)
+        save_installer_state()
 
 
 def apache_config(proxy_ip, bind_ip):
@@ -311,6 +384,10 @@ def ensure_session_key():
         return
     write_atomic(SESSION_KEY_FILE, secrets.token_urlsafe(64) + "\n", 0o600, backup=False)
     os.chown(SESSION_KEY_FILE, 0, 0)
+    if INSTALL_STATE:
+        INSTALL_STATE["session_key_created_by_setup"] = True
+        INSTALL_STATE["session_key_sha256"] = hashlib.sha256(SESSION_KEY_FILE.read_bytes()).hexdigest()
+        save_installer_state()
 
 
 def configure_apache(reload_apache=True):
@@ -338,12 +415,19 @@ def configure_apache(reload_apache=True):
         print("Installing application-host reverse-proxy packages: " + ", ".join(missing))
         run(["apt-get", "update"])
         run(["apt-get", "install", "-y", *missing])
+        if INSTALL_STATE:
+            packages = INSTALL_STATE.setdefault("apache_packages_installed_by_setup", [])
+            packages.extend(package for package in missing if package not in packages)
+            save_installer_state()
     ensure_session_key()
     run([
         "a2enmod", "proxy", "proxy_http", "headers", "auth_form",
         "authnz_pam", "session", "session_cookie", "session_crypto",
     ])
     write_atomic(PAM_SERVICE, pam_config(), 0o644)
+    if INSTALL_STATE:
+        INSTALL_STATE["pam_service_sha256"] = hashlib.sha256(PAM_SERVICE.read_bytes()).hexdigest()
+        save_installer_state()
     write_atomic(
         SECRETS_DIR / "deployment.env",
         (
@@ -354,10 +438,18 @@ def configure_apache(reload_apache=True):
         ),
         0o600,
     )
+    if INSTALL_STATE:
+        INSTALL_STATE["deployment_env_sha256"] = hashlib.sha256(
+            (SECRETS_DIR / "deployment.env").read_bytes()
+        ).hexdigest()
+        save_installer_state()
 
     old_site = APACHE_SITE.read_text(encoding="utf-8") if APACHE_SITE.exists() else None
     write_atomic(APACHE_SITE, apache_config(proxy_ip, bind_ip), 0o644)
     run(["a2ensite", "noc-dashboard.conf"])
+    if INSTALL_STATE and not INSTALL_STATE.get("apache_site_enabled_preexisting"):
+        INSTALL_STATE["apache_site_enabled_by_setup"] = True
+        save_installer_state()
     try:
         run(["apachectl", "configtest"])
     except SetupError:
@@ -367,6 +459,9 @@ def configure_apache(reload_apache=True):
         else:
             write_atomic(APACHE_SITE, old_site, 0o644, backup=False)
         raise
+    if INSTALL_STATE:
+        INSTALL_STATE["apache_site_sha256"] = hashlib.sha256(APACHE_SITE.read_bytes()).hexdigest()
+        save_installer_state()
     if reload_apache:
         run(["systemctl", "reload", "apache2"])
     print(f"Proxy upstreams: status http://{bind_ip}:8080; management http://{bind_ip}:8081")
@@ -388,6 +483,10 @@ def ensure_dashboard_configs():
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
                 file.write(template)
             print(f"Created local configuration: {path}")
+            if INSTALL_STATE:
+                hashes = INSTALL_STATE.setdefault("created_dashboard_config_hashes", {})
+                hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                save_installer_state()
         if not path.is_file():
             raise SetupError(f"Dashboard configuration is not a regular file: {path}")
         try:
@@ -437,13 +536,24 @@ def initialize_swarm():
         if advertise_ip not in addresses:
             raise SetupError("The Docker Swarm advertise IP must be assigned to this host.")
         run(["docker", "swarm", "init", "--advertise-addr", advertise_ip])
+        if INSTALL_STATE:
+            INSTALL_STATE["swarm_initialized_by_setup"] = True
+            save_installer_state()
     manager = run(["docker", "info", "--format", "{{.Swarm.ControlAvailable}}"], capture=True)
     if manager.lower() != "true":
         raise SetupError("This Docker Swarm node is not a manager. Run setup on a Swarm manager.")
     node_id = run(["docker", "info", "--format", "{{.Swarm.NodeID}}"], capture=True)
     if not node_id:
         raise SetupError("Docker did not report this Swarm node's ID.")
-    run(["docker", "node", "update", "--label-add", "noc_dashboard=true", node_id])
+    existing_label = run(
+        ["docker", "node", "inspect", node_id, "--format", '{{ index .Spec.Labels "noc_dashboard" }}'],
+        capture=True,
+    )
+    INSTALL_STATE["swarm_node_id"] = node_id
+    if existing_label != "true":
+        run(["docker", "node", "update", "--label-add", "noc_dashboard=true", node_id])
+        INSTALL_STATE["swarm_label_created_by_setup"] = True
+    save_installer_state()
 
 
 def install_credentials_and_deploy(bind_ip):
@@ -456,11 +566,55 @@ def install_credentials_and_deploy(bind_ip):
     secret_name = f"noc-device-credentials-{suffix}"
     secret_path = SECRETS_DIR / f"{secret_name}.json"
     write_atomic(secret_path, profiles, 0o600, backup=False)
+    record_owned_value("credential_files", str(secret_path))
     run(["docker", "secret", "create", secret_name, str(secret_path)])
+    record_owned_value("credential_secret_names", secret_name)
     print(f"Saved source credentials in root-only file: {secret_path}")
     print("Enter these profile names in the device editor: " + ", ".join(profile_names))
 
+    base_image = "python:3.12-slim"
+    before_build = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", base_image],
+        capture_output=True, text=True, check=False,
+    )
+    app_images = (
+        "noc-datacenter-utility-status:latest",
+        "noc-datacenter-utility-management:latest",
+    )
+    images_before_build = {}
+    for image in app_images:
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, check=False,
+        )
+        images_before_build[image] = result.stdout.strip() if result.returncode == 0 else None
+
+    volume_name = f"{STACK_NAME}_rack_data"
+    existing_volumes = run(
+        ["docker", "volume", "ls", "--format", "{{.Name}}"],
+        capture=True,
+    ).splitlines()
+    if volume_name not in existing_volumes:
+        INSTALL_STATE["rack_volume_created_by_setup"] = True
+        save_installer_state()
+
     run(["docker", "compose", "build"], cwd=ROOT)
+    if before_build.returncode:
+        image_id = run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", base_image],
+            capture=True,
+        )
+        INSTALL_STATE["created_base_image_id"] = image_id
+        save_installer_state()
+    owned_images = INSTALL_STATE.setdefault("created_app_images", {})
+    for image in app_images:
+        if images_before_build[image] is None or image in owned_images:
+            image_id = run(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+                capture=True,
+            )
+            owned_images[image] = image_id
+    save_installer_state()
     env = os.environ.copy()
     env["NOC_CREDENTIAL_SECRET"] = secret_name
     env["NOC_BIND_ADDRESS"] = bind_ip
@@ -472,6 +626,8 @@ def install_credentials_and_deploy(bind_ip):
 
 
 def main():
+    global INSTALL_STATE
+
     parser = argparse.ArgumentParser(description="Configure the NOC dashboard application host.")
     parser.add_argument(
         "--auth-only",
@@ -487,6 +643,8 @@ def main():
     require_supported_host()
     if not (ROOT / "deploy" / "swarm-stack.yaml").is_file():
         raise SetupError("Run this script from the checked-out NOC-Datacenter-Utility repository.")
+    INSTALL_STATE = load_installer_state()
+    save_installer_state()
     if args.auth_only:
         print("Configuring management-site OS-account sign-in only; Docker services and device credentials will not change.")
         bind_ip = configure_apache(reload_apache=not args.defer_apache_reload)
@@ -497,13 +655,8 @@ def main():
         return
 
     print("This wizard configures the Linux application host. It is safe to run over SSH.")
-    print("The management container uses host networking and the host's route to the lights-out network.")
-    print("No SSH tunnel is created; BMC polling uses Redfish, SNMP v2c, or IPMI with the profiles you enter.")
-    bmc_ip = validate_management_ip(prompt("Example BMC/iDRAC/iLO IP to verify host routing"))
-    _, route = discover_route(bmc_ip)
-    print(f"Host route to {bmc_ip}: {route}")
-    print("Swarm host networking will use this same Linux routing table.")
-    if not confirm("Configure OS-user access, deploy containers, and configure the local Apache proxy"):
+    print("Status listens on TCP 8080, management on TCP 8081, and BMC monitoring connects to separately configured device IPs.")
+    if not confirm("Configure OS-user access, deploy the sites, and configure the application-host proxy"):
         print("No changes made.")
         return
     ensure_dashboard_configs()
