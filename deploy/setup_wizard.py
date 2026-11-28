@@ -600,11 +600,6 @@ def install_credentials_and_deploy(bind_ip):
     print(f"Saved source credentials in root-only file: {secret_path}")
     print("Enter these profile names in the device editor: " + ", ".join(profile_names))
 
-    base_image = "python:3.12-slim"
-    before_build = subprocess.run(
-        ["docker", "image", "inspect", "--format", "{{.Id}}", base_image],
-        capture_output=True, text=True, check=False,
-    )
     app_images = (
         "noc-datacenter-utility-status:latest",
         "noc-datacenter-utility-management:latest",
@@ -627,13 +622,6 @@ def install_credentials_and_deploy(bind_ip):
         save_installer_state()
 
     run(["docker", "compose", "build"], cwd=ROOT)
-    if before_build.returncode:
-        image_id = run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", base_image],
-            capture=True,
-        )
-        INSTALL_STATE["created_base_image_id"] = image_id
-        save_installer_state()
     owned_images = INSTALL_STATE.setdefault("created_app_images", {})
     for image in app_images:
         if images_before_build[image] is None or image in owned_images:
